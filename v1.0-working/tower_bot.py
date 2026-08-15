@@ -21,7 +21,6 @@ import pytesseract
 #
 # Current:
 #   Run #003
-#   Run #004 (next)
 # ============================================================
 
 
@@ -40,7 +39,7 @@ pytesseract.pytesseract.tesseract_cmd = TESSERACT
 # RUN NUMBER
 # ============================================================
 
-CURRENT_RUN = 4
+CURRENT_RUN = 3
 
 
 # ============================================================
@@ -103,10 +102,7 @@ VERIFY_RETRY_DELAY = 0.7
 
 RETRY_WAIT = 1.5
 
-NEW_RUN_WAIT = 0.4
-
-# Short pause after selecting the Defense tab.
-DEFENSE_TAB_WAIT = 0.6
+NEW_RUN_WAIT = 2.5
 
 
 # ============================================================
@@ -150,6 +146,10 @@ last_known_wave = None
 starting_cash = None
 
 ending_cash = None
+
+starting_coins = None
+
+ending_coins = None
 
 successful_purchases = 0
 
@@ -301,64 +301,6 @@ def random_buy_location():
 
 
 # ============================================================
-# RANDOM DEFENSE TAB LOCATION
-#
-# On the 900 x 1600 screen, the Defense tab is the shield
-# button along the bottom. The default screen opens on Attack.
-# We stay comfortably inside the shield tab and randomize the
-# tap slightly so we are not always hitting one exact pixel.
-# ============================================================
-
-DEFENSE_TAB_X_MIN = 275
-DEFENSE_TAB_X_MAX = 400
-
-DEFENSE_TAB_Y_MIN = 1535
-DEFENSE_TAB_Y_MAX = 1580
-
-
-def random_defense_tab_location():
-
-    x = random.randint(
-        DEFENSE_TAB_X_MIN,
-        DEFENSE_TAB_X_MAX
-    )
-
-    y = random.randint(
-        DEFENSE_TAB_Y_MIN,
-        DEFENSE_TAB_Y_MAX
-    )
-
-    return x, y
-
-
-def select_defense_tab():
-
-    x, y = random_defense_tab_location()
-
-    print()
-    print(
-        f">>> SELECTING DEFENSE TAB at ({x}, {y}) <<<"
-    )
-
-    tap(
-        x,
-        y
-    )
-
-    write_log(
-        run_id=CURRENT_RUN,
-        action="SELECT_DEFENSE",
-        tap_x=x,
-        tap_y=y,
-        result="TAP_SENT"
-    )
-
-    time.sleep(
-        DEFENSE_TAB_WAIT
-    )
-
-
-# ============================================================
 # CASH OCR
 # ============================================================
 
@@ -447,6 +389,65 @@ def read_cash(img):
         return value
 
     return None
+
+
+# ============================================================
+# COIN OCR
+#
+# Tight crop from the top-left coin counter.
+# The supplied reference crop is 226 x 73 pixels.
+# ============================================================
+
+COIN_CROP_BOX = (20, 85, 246, 158)
+COIN_TEXT_OFFSET = (45, 0, 226, 73)
+
+def read_coins(img):
+
+    crop = img.crop(COIN_CROP_BOX)
+    crop = crop.crop(COIN_TEXT_OFFSET)
+    crop = crop.resize((1086, 438))
+    crop = crop.convert("L")
+    crop = ImageEnhance.Contrast(crop).enhance(2)
+
+    text = pytesseract.image_to_string(
+        crop,
+        config=(
+            "--psm 7 "
+            "-c tessedit_char_whitelist="
+            "0123456789.KkMmBbTt"
+        )
+    ).strip()
+
+    print("Raw coin OCR:", repr(text))
+
+    cleaned = (
+        text
+        .replace("O", "0")
+        .replace("o", "0")
+        .replace(" ", "")
+    )
+
+    print("Cleaned coin OCR:", repr(cleaned))
+
+    match = re.search(
+        r"(\d+(?:\.\d+)?)([KMBT])",
+        cleaned,
+        re.IGNORECASE
+    )
+
+    if not match:
+        return None
+
+    value = float(match.group(1))
+
+    multipliers = {
+        "K": 1_000,
+        "M": 1_000_000,
+        "B": 1_000_000_000,
+        "T": 1_000_000_000_000
+    }
+
+    return value * multipliers[match.group(2).upper()]
 
 
 # ============================================================
@@ -808,10 +809,13 @@ def read_game():
 
     if detect_game_over(img):
 
+        coins = read_coins(img)
+
         return (
             None,
             None,
             last_known_wave,
+            coins,
             True
         )
 
@@ -828,11 +832,14 @@ def read_game():
         img
     )
 
+    coins = read_coins(img)
+
 
     return (
         cash,
         cost,
         wave,
+        coins,
         False
     )
 
@@ -913,6 +920,8 @@ def get_stable_reading():
 
     wave_readings = []
 
+    coin_readings = []
+
 
     print()
 
@@ -931,6 +940,7 @@ def get_stable_reading():
                 cash,
                 cost,
                 wave,
+                coins,
                 game_over
             ) = read_game()
 
@@ -944,6 +954,7 @@ def get_stable_reading():
             cash = None
             cost = None
             wave = None
+            coins = None
             game_over = False
 
 
@@ -957,6 +968,7 @@ def get_stable_reading():
                 None,
                 None,
                 last_known_wave,
+                coins,
                 True
             )
 
@@ -998,11 +1010,19 @@ def get_stable_reading():
             )
 
 
+        if coins is not None:
+
+            coin_readings.append(
+                coins
+            )
+
+
         print(
             f"  Reading {i + 1}: "
             f"cash={cash}, "
             f"cost={cost}, "
-            f"wave={wave}"
+            f"wave={wave}, "
+            f"coins={coins}"
         )
 
 
@@ -1056,6 +1076,7 @@ def get_stable_reading():
                 None,
                 None,
                 last_known_wave,
+                None,
                 True
             )
 
@@ -1064,6 +1085,7 @@ def get_stable_reading():
             None,
             None,
             last_known_wave,
+            None,
             False
         )
 
@@ -1086,6 +1108,7 @@ def get_stable_reading():
                 None,
                 None,
                 last_known_wave,
+                None,
                 True
             )
 
@@ -1094,6 +1117,7 @@ def get_stable_reading():
             None,
             None,
             last_known_wave,
+            None,
             False
         )
 
@@ -1117,6 +1141,7 @@ def get_stable_reading():
                 None,
                 None,
                 last_known_wave,
+                None,
                 True
             )
 
@@ -1125,6 +1150,7 @@ def get_stable_reading():
             None,
             None,
             last_known_wave,
+            None,
             False
         )
 
@@ -1160,6 +1186,7 @@ def get_stable_reading():
                 None,
                 None,
                 last_known_wave,
+                None,
                 True
             )
 
@@ -1168,6 +1195,7 @@ def get_stable_reading():
             None,
             None,
             last_known_wave,
+            None,
             False
         )
 
@@ -1185,6 +1213,12 @@ def get_stable_reading():
         cost_readings
     )
 
+    stable_coins = (
+        statistics.median(coin_readings)
+        if coin_readings
+        else None
+    )
+
 
     print()
 
@@ -1198,11 +1232,19 @@ def get_stable_reading():
         f"${stable_cost:,.0f}"
     )
 
+    if stable_coins is not None:
+
+        print(
+            f"Stable coins: "
+            f"{stable_coins:,.0f}"
+        )
+
 
     return (
         stable_cash,
         stable_cost,
         last_known_wave,
+        stable_coins,
         False
     )
 
@@ -1449,6 +1491,9 @@ def verify_purchase(
 
 def retry_run():
 
+    global CURRENT_RUN
+
+
     print()
 
     print(
@@ -1509,12 +1554,7 @@ def retry_run():
 
 
     # ========================================================
-    # NEW RUN STARTS IMMEDIATELY
-    # ========================================================
-    #
-    # The game begins the new run as soon as RETRY is tapped.
-    # Give the battle screen a moment to appear, then explicitly
-    # select the Defense tab because every new run opens on Attack.
+    # WAIT
     # ========================================================
 
     time.sleep(
@@ -1522,11 +1562,8 @@ def retry_run():
     )
 
 
-    select_defense_tab()
-
-
     # ========================================================
-    # VERIFY NEW RUN + DEFENSE SCREEN
+    # VERIFY NEW RUN
     # ========================================================
 
     for attempt in range(
@@ -1535,7 +1572,7 @@ def retry_run():
     ):
 
         print(
-            f"Checking new run / Defense screen "
+            f"Checking new run "
             f"({attempt}/7)..."
         )
 
@@ -1546,7 +1583,8 @@ def retry_run():
 
 
             # ------------------------------------------------
-            # Still on Game Stats? Retry did not register.
+            # If still Game Stats, retry tap probably didn't
+            # register.
             # ------------------------------------------------
 
             if detect_game_over(img):
@@ -1556,57 +1594,28 @@ def retry_run():
                 )
 
                 time.sleep(
-                    0.5
+                    1
                 )
 
                 continue
 
 
-            # ------------------------------------------------
-            # Read the Defense screen.
-            # A valid Defense Absolute cost is the strongest
-            # confirmation that the Defense tab is selected.
-            # ------------------------------------------------
-
             cash = read_cash(
                 img
             )
 
-            cost = read_defense_absolute_cost(
-                img
-            )
 
             wave = read_wave(
                 img
             )
 
-            if wave is not None:
 
-                update_wave(
-                    wave
-                )
-
-
-            print(
-                f"New-run cash: {cash}"
-            )
-
-            print(
-                f"Defense Absolute cost: {cost}"
-            )
-
-
-            # A readable Defense Absolute price means:
-            # 1. We are off the Game Stats screen.
-            # 2. The Defense tab is selected.
-            # 3. The new run is active.
-
-            if cost is not None:
+            if cash is not None:
 
                 print()
 
                 print(
-                    ">>> NEW RUN + DEFENSE TAB CONFIRMED <<<"
+                    ">>> NEW RUN DETECTED <<<"
                 )
 
                 return True
@@ -1620,14 +1629,14 @@ def retry_run():
 
 
         time.sleep(
-            0.5
+            1
         )
 
 
     print()
 
     print(
-        ">>> COULD NOT CONFIRM NEW RUN / DEFENSE TAB <<<"
+        ">>> COULD NOT CONFIRM NEW RUN <<<"
     )
 
     print(
@@ -1648,6 +1657,8 @@ def reset_run_stats():
     global last_known_wave
     global starting_cash
     global ending_cash
+    global starting_coins
+    global ending_coins
     global successful_purchases
     global failed_purchases
 
@@ -1661,6 +1672,10 @@ def reset_run_stats():
     starting_cash = None
 
     ending_cash = None
+
+    starting_coins = None
+
+    ending_coins = None
 
     successful_purchases = 0
 
@@ -1767,6 +1782,55 @@ def print_run_summary(
     print()
 
     print(
+        f"Starting Coins: "
+        f"{starting_coins}"
+    )
+
+    print(
+        f"Ending Coins: "
+        f"{ending_coins}"
+    )
+
+    coins_earned = None
+    coins_per_hour = None
+
+    if (
+        starting_coins is not None
+        and ending_coins is not None
+    ):
+
+        coins_earned = max(
+            ending_coins - starting_coins,
+            0
+        )
+
+        elapsed_seconds = elapsed.total_seconds()
+
+        if elapsed_seconds > 0:
+
+            coins_per_hour = (
+                coins_earned
+                / elapsed_seconds
+                * 3600
+            )
+
+    print()
+
+    print(
+        f"Coins Earned: "
+        f"{coins_earned}"
+    )
+
+    print(
+        f"Coins / Hour: "
+        f"{coins_per_hour:,.0f}"
+        if coins_per_hour is not None
+        else "Coins / Hour: None"
+    )
+
+    print()
+
+    print(
         f"Run Time: "
         f"{elapsed}"
     )
@@ -1829,6 +1893,10 @@ print(
 )
 
 print(
+    "Coin OCR: ENABLED"
+)
+
+print(
     "2/3 cash OCR: ENABLED"
 )
 
@@ -1871,7 +1939,7 @@ print()
 
 
 # ============================================================
-# START RUN #004
+# START RUN #003
 # ============================================================
 
 log_run_start()
@@ -1907,6 +1975,7 @@ try:
             cash,
             cost,
             wave,
+            coins,
             game_over
         ) = get_stable_reading()
 
@@ -1916,6 +1985,10 @@ try:
         # ====================================================
 
         if game_over:
+
+            if coins is not None:
+
+                ending_coins = coins
 
             print_run_summary(
                 "GAME_STATS_DETECTED"
@@ -2042,6 +2115,21 @@ try:
 
 
         ending_cash = cash
+
+        if coins is not None:
+
+            if starting_coins is None:
+
+                starting_coins = coins
+
+                print()
+
+                print(
+                    f">>> Starting coins recorded: "
+                    f"{starting_coins:,.0f}"
+                )
+
+            ending_coins = coins
 
 
         # ====================================================
