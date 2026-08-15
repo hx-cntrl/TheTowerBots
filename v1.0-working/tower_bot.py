@@ -15,12 +15,9 @@ import pytesseract
 # DEFENSE ABSOLUTE BOT
 # CONTINUOUS FARMING / RETRY MODE
 #
-# Historical:
-#   Run #001
-#   Run #002
 #
 # Current:
-#   Run #003
+#   Run #001
 # ============================================================
 
 
@@ -30,16 +27,49 @@ import pytesseract
 
 DEVICE = "emulator-5554"
 
+# Locate ADB in the same folder as the bot
+
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+ADB_PATH = os.path.join(SCRIPT_DIR, "adb.exe")
+
+# ============================================================
+# EXTERNAL TOOLS
+# ============================================================
+
+# Look for adb.exe in the project folder, then one folder up.
+# This allows the bot to be launched from v1.0-working
+# without requiring adb to be in the Windows PATH.
+
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+
+ADB_CANDIDATES = [
+    os.path.join(SCRIPT_DIR, "adb.exe"),
+    os.path.join(SCRIPT_DIR, "..", "adb.exe"),
+]
+
+ADB_PATH = None
+
+for candidate in ADB_CANDIDATES:
+    candidate = os.path.abspath(candidate)
+
+    if os.path.exists(candidate):
+        ADB_PATH = candidate
+        break
+
+if ADB_PATH is None:
+    ADB_PATH = "adb"
+
 TESSERACT = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
 
 pytesseract.pytesseract.tesseract_cmd = TESSERACT
+
 
 
 # ============================================================
 # RUN NUMBER
 # ============================================================
 
-CURRENT_RUN = 3
+CURRENT_RUN = 1
 
 
 # ============================================================
@@ -151,6 +181,8 @@ starting_coins = None
 
 ending_coins = None
 
+last_known_coins = None
+
 successful_purchases = 0
 
 failed_purchases = 0
@@ -186,7 +218,9 @@ def initialize_log():
                 "result",
                 "new_cash",
                 "new_defense_absolute_cost",
-                "check_interval"
+                "check_interval",
+                            "coins_earned",
+                "coins_per_hour"
             ])
 
 
@@ -222,6 +256,31 @@ def write_log(
 
         writer = csv.writer(file)
 
+        coins_earned = ""
+        coins_per_hour = ""
+
+        if action == "RUN_END":
+            if (
+                starting_coins is not None
+                and ending_coins is not None
+                and run_start_time is not None
+            ):
+                coins_earned = max(
+                    ending_coins - starting_coins,
+                    0
+                )
+
+                elapsed_seconds = (
+                    datetime.now() - run_start_time
+                ).total_seconds()
+
+                if elapsed_seconds > 0:
+                    coins_per_hour = (
+                        coins_earned
+                        / elapsed_seconds
+                        * 3600
+                    )
+
         writer.writerow([
             f"#{run_id:03d}",
             timestamp,
@@ -235,7 +294,10 @@ def write_log(
             result,
             new_cash if new_cash is not None else "",
             new_cost if new_cost is not None else "",
-            check_interval
+            check_interval,
+            last_known_coins if last_known_coins is not None else "",
+            coins_earned,
+            coins_per_hour
         ])
 
 
@@ -246,7 +308,7 @@ def write_log(
 def screenshot():
 
     data = subprocess.check_output([
-        "adb",
+        ADB_PATH,
         "-s",
         DEVICE,
         "exec-out",
@@ -270,7 +332,7 @@ def tap(x, y):
     )
 
     subprocess.run([
-        "adb",
+        ADB_PATH,
         "-s",
         DEVICE,
         "shell",
@@ -403,11 +465,29 @@ COIN_TEXT_OFFSET = (45, 0, 226, 73)
 
 def read_coins(img):
 
-    crop = img.crop(COIN_CROP_BOX)
-    crop = crop.crop(COIN_TEXT_OFFSET)
-    crop = crop.resize((1086, 438))
-    crop = crop.convert("L")
-    crop = ImageEnhance.Contrast(crop).enhance(2)
+    global last_known_coins
+
+
+    crop = img.crop(
+        COIN_CROP_BOX
+    )
+
+    crop = crop.crop(
+        COIN_TEXT_OFFSET
+    )
+
+    crop = crop.resize(
+        (1086, 438)
+    )
+
+    crop = crop.convert(
+        "L"
+    )
+
+    crop = ImageEnhance.Contrast(
+        crop
+    ).enhance(2)
+
 
     text = pytesseract.image_to_string(
         crop,
@@ -418,7 +498,12 @@ def read_coins(img):
         )
     ).strip()
 
-    print("Raw coin OCR:", repr(text))
+
+    print(
+        "Raw coin OCR:",
+        repr(text)
+    )
+
 
     cleaned = (
         text
@@ -427,7 +512,12 @@ def read_coins(img):
         .replace(" ", "")
     )
 
-    print("Cleaned coin OCR:", repr(cleaned))
+
+    print(
+        "Cleaned coin OCR:",
+        repr(cleaned)
+    )
+
 
     match = re.search(
         r"(\d+(?:\.\d+)?)([KMBT])",
@@ -435,10 +525,21 @@ def read_coins(img):
         re.IGNORECASE
     )
 
+
     if not match:
+
+        print(
+            "Coin OCR rejected: "
+            "invalid format"
+        )
+
         return None
 
-    value = float(match.group(1))
+
+    value = float(
+        match.group(1)
+    )
+
 
     multipliers = {
         "K": 1_000,
@@ -447,8 +548,56 @@ def read_coins(img):
         "T": 1_000_000_000_000
     }
 
-    return value * multipliers[match.group(2).upper()]
 
+    coins = (
+        value
+        * multipliers[
+            match.group(2).upper()
+        ]
+    )
+
+
+    # --------------------------------------------------------
+    # COIN OCR SANITY CHECK
+    #
+    # During a run, coins should not suddenly jump to a wildly
+    # different value because of a bad OCR result.
+    # --------------------------------------------------------
+
+    if last_known_coins is not None:
+
+        if coins < last_known_coins:
+
+            print(
+                f"Coin OCR rejected: "
+                f"{coins:,.0f} < "
+                f"{last_known_coins:,.0f}"
+            )
+
+            return None
+
+
+        if coins > last_known_coins * 2:
+
+            print(
+                f"Coin OCR rejected: "
+                f"{coins:,.0f} is more than "
+                f"2x previous reading "
+                f"({last_known_coins:,.0f})"
+            )
+
+            return None
+
+
+    last_known_coins = coins
+
+
+    print(
+        f"Validated coins: {coins:,.0f}"
+    )
+
+
+    return coins
 
 # ============================================================
 # DEFENSE ABSOLUTE COST OCR
@@ -533,7 +682,7 @@ def read_defense_absolute_cost(img):
 def read_wave(img):
 
     crop = img.crop(
-        (0, 0, 900, 500)
+        (450, 810, 890, 920)
     )
 
     crop = crop.resize(
@@ -778,21 +927,24 @@ def check_for_game_over():
 
             continue
 
-
         if detect_game_over(img):
 
-            return True
+            final_wave = read_wave(img)
 
+            if final_wave is not None:
 
-        if attempt < 2:
+                update_wave(
+                    final_wave
+                )
 
-            time.sleep(
-                DEATH_CHECK_INTERVAL
+            return (
+                None,
+                None,
+                final_wave
+                if final_wave is not None
+                else last_known_wave,
+                True
             )
-
-
-    return False
-
 
 # ============================================================
 # READ GAME
@@ -803,19 +955,26 @@ def read_game():
     img = screenshot()
 
 
-    # --------------------------------------------------------
-    # END SCREEN FIRST
-    # --------------------------------------------------------
-
     if detect_game_over(img):
 
-        coins = read_coins(img)
+        # Try to read the final wave directly from
+        # the Game Stats screen before falling back
+        # to the last live wave we observed.
+        final_wave = read_wave(img)
+
+        if final_wave is not None:
+
+            update_wave(
+                final_wave
+            )
 
         return (
             None,
             None,
-            last_known_wave,
-            coins,
+            final_wave
+            if final_wave is not None
+            else last_known_wave,
+            None,
             True
         )
 
@@ -832,7 +991,9 @@ def read_game():
         img
     )
 
-    coins = read_coins(img)
+    coins = read_coins(
+        img
+    )
 
 
     return (
@@ -842,7 +1003,6 @@ def read_game():
         coins,
         False
     )
-
 
 # ============================================================
 # VALID CASH
@@ -1659,6 +1819,7 @@ def reset_run_stats():
     global ending_cash
     global starting_coins
     global ending_coins
+    global last_known_coins
     global successful_purchases
     global failed_purchases
 
@@ -1676,6 +1837,8 @@ def reset_run_stats():
     starting_coins = None
 
     ending_coins = None
+
+    last_known_coins = None
 
     successful_purchases = 0
 
@@ -1988,6 +2151,7 @@ try:
 
             if coins is not None:
 
+                last_known_coins = coins
                 ending_coins = coins
 
             print_run_summary(
@@ -2117,6 +2281,8 @@ try:
         ending_cash = cash
 
         if coins is not None:
+
+            last_known_coins = coins
 
             if starting_coins is None:
 
