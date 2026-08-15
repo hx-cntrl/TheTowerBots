@@ -1,0 +1,17 @@
+# Bot logs
+*.csv
+logs/
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Local configuration
+.env
+
+# Temporary screenshots
+screenshots/
+
+# Editor files
+.vscode/
+.idea/
