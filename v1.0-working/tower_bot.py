@@ -66,10 +66,175 @@ pytesseract.pytesseract.tesseract_cmd = TESSERACT
 
 
 # ============================================================
-# RUN NUMBER
+# RUN NUMBER / PERMANENT RUN COUNTER
+#
+# The counter survives bot restarts.
+# If the counter file is missing, the bot reads the highest
+# run number already present in the detailed CSV and continues
+# from there.
 # ============================================================
 
-CURRENT_RUN = 1
+SCRIPT_DIR = os.path.dirname(
+    os.path.abspath(__file__)
+)
+
+RUN_COUNTER_FILE = os.path.join(
+    SCRIPT_DIR,
+    "run_counter.txt"
+)
+
+
+def get_highest_logged_run():
+
+    highest = 0
+
+    if not os.path.exists(LOG_FILE):
+
+        return highest
+
+
+    try:
+
+        with open(
+            LOG_FILE,
+            "r",
+            newline="",
+            encoding="utf-8"
+        ) as file:
+
+            reader = csv.reader(
+                file
+            )
+
+            next(
+                reader,
+                None
+            )
+
+
+            for row in reader:
+
+                if not row:
+
+                    continue
+
+
+                match = re.search(
+                    r"#?(\d+)",
+                    row[0]
+                )
+
+
+                if match:
+
+                    highest = max(
+                        highest,
+                        int(
+                            match.group(1)
+                        )
+                    )
+
+
+    except Exception as e:
+
+        print(
+            f"WARNING: Could not read existing "
+            f"run numbers: {e}"
+        )
+
+
+    return highest
+
+
+def load_run_number():
+
+    highest_logged = (
+        get_highest_logged_run()
+    )
+
+    counter_value = 0
+
+
+    if os.path.exists(
+        RUN_COUNTER_FILE
+    ):
+
+        try:
+
+            with open(
+                RUN_COUNTER_FILE,
+                "r",
+                encoding="utf-8"
+            ) as file:
+
+                counter_value = int(
+                    file.read().strip()
+                )
+
+        except (
+            ValueError,
+            OSError
+        ):
+
+            counter_value = 0
+
+
+    # Never allow the counter to go backward.
+    current = max(
+        highest_logged + 1,
+        counter_value
+    )
+
+
+    # Reserve the next run number immediately.
+    # This prevents a crash/restart from reusing
+    # the same run number.
+    try:
+
+        with open(
+            RUN_COUNTER_FILE,
+            "w",
+            encoding="utf-8"
+        ) as file:
+
+            file.write(
+                str(current + 1)
+            )
+
+    except OSError as e:
+
+        print(
+            f"WARNING: Could not save run counter: {e}"
+        )
+
+
+    return current
+
+
+def reserve_next_run_number(
+    next_run
+):
+
+    try:
+
+        with open(
+            RUN_COUNTER_FILE,
+            "w",
+            encoding="utf-8"
+        ) as file:
+
+            file.write(
+                str(next_run + 1)
+            )
+
+    except OSError as e:
+
+        print(
+            f"WARNING: Could not update run counter: {e}"
+        )
+
+
+CURRENT_RUN = None
 
 
 # ============================================================
@@ -79,6 +244,21 @@ CURRENT_RUN = 1
 LOG_FILE = os.path.join(
     os.path.dirname(os.path.abspath(__file__)),
     "tower_bot_log_v2.csv"
+)
+
+
+# Load the next permanent run number only after LOG_FILE
+# has been defined so an existing CSV can be inspected.
+CURRENT_RUN = load_run_number()
+
+
+# ============================================================
+# RUN SUMMARY CSV
+# ============================================================
+
+RUN_SUMMARY_FILE = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)),
+    "tower_bot_runs.csv"
 )
 
 
@@ -112,6 +292,17 @@ BUY_Y_MAX = 1340
 
 RETRY_X = 250
 RETRY_Y = 1225
+
+
+# ============================================================
+# DEFENSE TAB
+#
+# 900 x 1600 screen.
+# The shield tab is the second tab along the bottom.
+# ============================================================
+
+DEFENSE_TAB_X = 335
+DEFENSE_TAB_Y = 1560
 
 
 # ============================================================
@@ -194,7 +385,29 @@ failed_purchases = 0
 
 def initialize_log():
 
-    if not os.path.exists(LOG_FILE):
+    expected_header = [
+        "run_id",
+        "timestamp",
+        "wave",
+        "cash",
+        "defense_absolute_cost",
+        "amount_needed",
+        "action",
+        "tap_x",
+        "tap_y",
+        "result",
+        "new_cash",
+        "new_defense_absolute_cost",
+        "check_interval",
+        "coins",
+        "coins_earned",
+        "coins_per_hour"
+    ]
+
+
+    if not os.path.exists(
+        LOG_FILE
+    ):
 
         with open(
             LOG_FILE,
@@ -203,25 +416,245 @@ def initialize_log():
             encoding="utf-8"
         ) as file:
 
-            writer = csv.writer(file)
+            writer = csv.writer(
+                file
+            )
 
-            writer.writerow([
-                "run_id",
-                "timestamp",
-                "wave",
-                "cash",
-                "defense_absolute_cost",
-                "amount_needed",
-                "action",
-                "tap_x",
-                "tap_y",
-                "result",
-                "new_cash",
-                "new_defense_absolute_cost",
-                "check_interval",
-                            "coins_earned",
-                "coins_per_hour"
-            ])
+            writer.writerow(
+                expected_header
+            )
+
+        return
+
+
+    # Older versions of the bot wrote the coin value into
+    # the column that was labeled coins_earned because the
+    # "coins" header was missing. The data rows themselves
+    # already contain the correct number of fields.
+    #
+    # Repair only the header so existing historical data
+    # remains usable.
+    try:
+
+        with open(
+            LOG_FILE,
+            "r",
+            newline="",
+            encoding="utf-8"
+        ) as file:
+
+            rows = list(
+                csv.reader(file)
+            )
+
+
+        if not rows:
+
+            rows = [
+                expected_header
+            ]
+
+
+        elif (
+            "coins" not in rows[0]
+            and len(rows[0]) == 15
+        ):
+
+            rows[0] = (
+                rows[0][:13]
+                + ["coins"]
+                + rows[0][13:]
+            )
+
+
+        elif rows[0] != expected_header:
+
+            # If the header is older but still structurally
+            # compatible, bring it to the current layout.
+            if len(rows[0]) < len(expected_header):
+
+                while len(rows[0]) < len(
+                    expected_header
+                ):
+
+                    rows[0].append("")
+
+                rows[0] = expected_header
+
+
+        if rows[0] != expected_header:
+
+            return
+
+
+        with open(
+            LOG_FILE,
+            "w",
+            newline="",
+            encoding="utf-8"
+        ) as file:
+
+            writer = csv.writer(
+                file
+            )
+
+            writer.writerows(
+                rows
+            )
+
+
+    except Exception as e:
+
+        print(
+            f"WARNING: Could not verify log header: {e}"
+        )
+
+
+def initialize_run_summary():
+
+    header = [
+        "run",
+        "start_time",
+        "end_time",
+        "duration",
+        "starting_cash",
+        "ending_cash",
+        "starting_coins",
+        "ending_coins",
+        "coins_earned",
+        "coins_per_hour",
+        "final_wave",
+        "successful_purchases",
+        "failed_purchases",
+        "result"
+    ]
+
+
+    if not os.path.exists(
+        RUN_SUMMARY_FILE
+    ):
+
+        with open(
+            RUN_SUMMARY_FILE,
+            "w",
+            newline="",
+            encoding="utf-8"
+        ) as file:
+
+            writer = csv.writer(
+                file
+            )
+
+            writer.writerow(
+                header
+            )
+
+
+def write_run_summary(
+    reason
+):
+
+    if run_start_time is None:
+
+        return
+
+
+    end_time = datetime.now()
+
+    elapsed_seconds = (
+        end_time - run_start_time
+    ).total_seconds()
+
+
+    coins_earned = None
+
+    coins_per_hour = None
+
+
+    if (
+        starting_coins is not None
+        and
+        ending_coins is not None
+    ):
+
+        coins_earned = max(
+            ending_coins - starting_coins,
+            0
+        )
+
+
+        if elapsed_seconds > 0:
+
+            coins_per_hour = (
+                coins_earned
+                /
+                elapsed_seconds
+                *
+                3600
+            )
+
+
+    with open(
+        RUN_SUMMARY_FILE,
+        "a",
+        newline="",
+        encoding="utf-8"
+    ) as file:
+
+        writer = csv.writer(
+            file
+        )
+
+        writer.writerow([
+            f"#{CURRENT_RUN:03d}",
+            run_start_time.strftime(
+                "%Y-%m-%d %H:%M:%S"
+            ),
+            end_time.strftime(
+                "%Y-%m-%d %H:%M:%S"
+            ),
+            str(
+                end_time - run_start_time
+            ),
+            (
+                starting_cash
+                if starting_cash is not None
+                else ""
+            ),
+            (
+                ending_cash
+                if ending_cash is not None
+                else ""
+            ),
+            (
+                starting_coins
+                if starting_coins is not None
+                else ""
+            ),
+            (
+                ending_coins
+                if ending_coins is not None
+                else ""
+            ),
+            (
+                coins_earned
+                if coins_earned is not None
+                else ""
+            ),
+            (
+                coins_per_hour
+                if coins_per_hour is not None
+                else ""
+            ),
+            (
+                highest_wave
+                if highest_wave is not None
+                else ""
+            ),
+            successful_purchases,
+            failed_purchases,
+            reason
+        ])
 
 
 # ============================================================
@@ -247,6 +680,7 @@ def write_log(
         "%Y-%m-%d %H:%M:%S"
     )
 
+
     with open(
         LOG_FILE,
         "a",
@@ -254,32 +688,9 @@ def write_log(
         encoding="utf-8"
     ) as file:
 
-        writer = csv.writer(file)
-
-        coins_earned = ""
-        coins_per_hour = ""
-
-        if action == "RUN_END":
-            if (
-                starting_coins is not None
-                and ending_coins is not None
-                and run_start_time is not None
-            ):
-                coins_earned = max(
-                    ending_coins - starting_coins,
-                    0
-                )
-
-                elapsed_seconds = (
-                    datetime.now() - run_start_time
-                ).total_seconds()
-
-                if elapsed_seconds > 0:
-                    coins_per_hour = (
-                        coins_earned
-                        / elapsed_seconds
-                        * 3600
-                    )
+        writer = csv.writer(
+            file
+        )
 
         writer.writerow([
             f"#{run_id:03d}",
@@ -296,8 +707,8 @@ def write_log(
             new_cost if new_cost is not None else "",
             check_interval,
             last_known_coins if last_known_coins is not None else "",
-            coins_earned,
-            coins_per_hour
+            "",
+            ""
         ])
 
 
@@ -389,7 +800,7 @@ def read_cash(img):
         config=(
             "--psm 7 "
             "-c tessedit_char_whitelist="
-            "0123456789.$Kk"
+            "0123456789.$KkMmBbTt"
         )
     ).strip()
 
@@ -436,21 +847,33 @@ def read_cash(img):
     )
 
     match = re.search(
-        r"(\d+(?:\.\d+)?)K",
+        r"(\d+(?:\.\d+)?)([KMBT])?",
         cleaned,
         re.IGNORECASE
     )
 
-    if match:
+    if not match:
+        return None
 
-        value = (
-            float(match.group(1))
-            * 1000
-        )
+    value = float(
+        match.group(1)
+    )
 
-        return value
+    suffix = match.group(2)
 
-    return None
+    multipliers = {
+        "K": 1_000,
+        "M": 1_000_000,
+        "B": 1_000_000_000,
+        "T": 1_000_000_000_000
+    }
+
+    if suffix:
+        value *= multipliers[
+            suffix.upper()
+        ]
+
+    return value
 
 
 # ============================================================
@@ -681,12 +1104,21 @@ def read_defense_absolute_cost(img):
 
 def read_wave(img):
 
+    # ========================================================
+    # WAVE NUMBER CROP
+    #
+    # Screen resolution: 900 x 1600
+    #
+    # This crop contains the wave number only.
+    # It is deliberately wide enough for 3-4 digit waves.
+    # ========================================================
+
     crop = img.crop(
-        (450, 810, 890, 920)
+        (582, 865, 675, 900)
     )
 
     crop = crop.resize(
-        (1800, 1000)
+        (930, 350)
     )
 
     crop = crop.convert(
@@ -699,31 +1131,43 @@ def read_wave(img):
 
     text = pytesseract.image_to_string(
         crop,
-        config="--psm 11"
+        config=(
+            "--psm 7 "
+            "-c tessedit_char_whitelist="
+            "0123456789"
+        )
+    ).strip()
+
+    print(
+        "Raw wave OCR:",
+        repr(text)
     )
 
-    patterns = [
-        r"wave\s*[:#]?\s*(\d+)",
-        r"(\d+)\s*wave"
-    ]
+    match = re.search(
+        r"\d+",
+        text
+    )
 
-    for pattern in patterns:
+    if not match:
 
-        match = re.search(
-            pattern,
-            text,
-            re.IGNORECASE
+        print(
+            "Wave OCR: no valid number found"
         )
 
-        if match:
+        return None
 
-            number = int(
-                match.group(1)
-            )
+    number = int(
+        match.group(0)
+    )
 
-            if 1 <= number <= 100000:
+    print(
+        "Cleaned wave OCR:",
+        number
+    )
 
-                return number
+    if 1 <= number <= 100000:
+
+        return number
 
     return None
 
@@ -863,6 +1307,19 @@ def detect_game_over(img):
 
     # --------------------------------------------------------
     # RESULT
+    #
+    # HIGHEST WAVE is strong evidence by itself because it is
+    # specific to the Game Stats screen. In practice the OCR
+    # may miss GAME STATS and RETRY while still reliably seeing
+    # HIGHEST WAVE.
+    #
+    # Therefore:
+    #
+    #   score >= 2 = Game Stats detected
+    #
+    # This prevents the bot from treating the Game Stats screen
+    # as normal gameplay and sending another purchase tap.
+    # HOME alone remains insufficient because it only scores 1.
     # --------------------------------------------------------
 
     print(
@@ -871,7 +1328,7 @@ def detect_game_over(img):
     )
 
 
-    if score >= 3:
+    if score >= 2:
 
         print()
         print(
@@ -1649,6 +2106,24 @@ def verify_purchase(
 # RETRY RUN
 # ============================================================
 
+def select_defense_tab():
+
+    print()
+
+    print(
+        ">>> SELECTING DEFENSE TAB <<<"
+    )
+
+    tap(
+        DEFENSE_TAB_X,
+        DEFENSE_TAB_Y
+    )
+
+    time.sleep(
+        0.75
+    )
+
+
 def retry_run():
 
     global CURRENT_RUN
@@ -1701,12 +2176,10 @@ def retry_run():
         ">>> TAPPING RETRY <<<"
     )
 
-
     tap(
         RETRY_X,
         RETRY_Y
     )
-
 
     print(
         "Retry command sent."
@@ -1714,17 +2187,29 @@ def retry_run():
 
 
     # ========================================================
-    # WAIT
+    # VERIFY NEW RUN
+    #
+    # IMPORTANT:
+    # Do NOT require wave OCR to confirm the restart.
+    # The wave can be temporarily unreadable during the
+    # transition into a new run.
+    #
+    # Instead we require:
+    #   1. Game Stats is gone.
+    #   2. Cash is readable.
+    #   3. Cash is observed on two consecutive checks.
+    #
+    # Wave OCR remains useful evidence, but it is NOT the
+    # gatekeeper for restarting the bot.
     # ========================================================
 
     time.sleep(
         NEW_RUN_WAIT
     )
 
+    valid_cash_readings = 0
+    previous_cash = None
 
-    # ========================================================
-    # VERIFY NEW RUN
-    # ========================================================
 
     for attempt in range(
         1,
@@ -1736,15 +2221,13 @@ def retry_run():
             f"({attempt}/7)..."
         )
 
-
         try:
 
             img = screenshot()
 
 
             # ------------------------------------------------
-            # If still Game Stats, retry tap probably didn't
-            # register.
+            # If still Game Stats, the retry did not register.
             # ------------------------------------------------
 
             if detect_game_over(img):
@@ -1752,6 +2235,9 @@ def retry_run():
                 print(
                     "Still on Game Stats screen."
                 )
+
+                valid_cash_readings = 0
+                previous_cash = None
 
                 time.sleep(
                     1
@@ -1764,19 +2250,66 @@ def retry_run():
                 img
             )
 
-
             wave = read_wave(
                 img
             )
 
 
+            print(
+                f"Restart check: "
+                f"cash={cash}, "
+                f"wave={wave}"
+            )
+
+
             if cash is not None:
+
+                valid_cash_readings += 1
+
+                if previous_cash is not None:
+
+                    if cash != previous_cash:
+
+                        print(
+                            "Cash changed between "
+                            "restart checks."
+                        )
+
+                previous_cash = cash
+
+            else:
+
+                valid_cash_readings = 0
+                previous_cash = None
+
+
+            # ------------------------------------------------
+            # Two valid gameplay cash readings are enough to
+            # prove that the new run is active. Wave OCR is
+            # deliberately not required here.
+            # ------------------------------------------------
+
+            if valid_cash_readings >= 2:
 
                 print()
 
                 print(
                     ">>> NEW RUN DETECTED <<<"
                 )
+
+                print(
+                    "Gameplay confirmed by "
+                    "repeated cash readings."
+                )
+
+
+                # --------------------------------------------
+                # The game can return to the default Attack
+                # tab after Retry. Select Defense before the
+                # normal farming loop resumes.
+                # --------------------------------------------
+
+                select_defense_tab()
 
                 return True
 
@@ -1786,6 +2319,9 @@ def retry_run():
             print(
                 f"Verification error: {e}"
             )
+
+            valid_cash_readings = 0
+            previous_cash = None
 
 
         time.sleep(
@@ -1892,6 +2428,12 @@ def print_run_summary(
         datetime.now()
         -
         run_start_time
+    )
+
+
+    # Write exactly one clean summary row for this run.
+    write_run_summary(
+        reason
     )
 
 
@@ -2017,6 +2559,8 @@ def print_run_summary(
 # ============================================================
 
 initialize_log()
+
+initialize_run_summary()
 
 reset_run_stats()
 
@@ -2192,6 +2736,10 @@ try:
             # ------------------------------------------------
 
             CURRENT_RUN += 1
+
+            reserve_next_run_number(
+                CURRENT_RUN
+            )
 
             reset_run_stats()
 
